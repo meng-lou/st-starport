@@ -237,6 +237,8 @@ import {
 import { astraRelay, hasAstraRelay } from '../studio/astraRelay';
 import {
   IllustHttpError,
+  ImageRequestTimeout,
+  imageTimeoutSeconds,
   isAbortError,
   normalizeConcurrency,
   parseRetryHintMs,
@@ -340,7 +342,7 @@ const SAFE_MIRROR_KEYS: (keyof IllustConfig)[] = [
   'directorCustomHeaders', 'directorCustomBody', 'directorMergeSystemUser', 'directorTransport',
   'orientationMode', 'portraitWidth', 'portraitHeight', 'landscapeWidth', 'landscapeHeight',
   'displaySize', 'styleViewMode', 'autoCollapse', 'useBaiBaiBook', 'cleanDownloadByDefault',
-  'minImages', 'maxImages', 'concurrency',
+  'minImages', 'maxImages', 'concurrency', 'imageTimeoutSec',
   'width', 'height', 'steps', 'cfgScale', 'sampler', 'seed',
   'naiTransport', 'naiMode', 'naiApiRef', 'naiApiUrl', 'naiModel', 'naiSmea', 'naiDyn', 'naiVarietyBoost',
   'naiUseCharPrompts', 'naiNaturalLanguage', 'naiCfgRescale', 'naiNoiseSchedule',
@@ -554,6 +556,30 @@ const activeFloorAborts = new Map<number, AbortController>();
 /** 当前按单张卡片重绘运行中的取消控制器 */
 const activeIllustAborts = new Map<string, AbortController>();
 
+// A submitted request can outlive its floor. Keep only the stop handle and
+// display info until the provider replies, the user stops it, or it expires.
+interface ImageRun {
+  id: number;
+  floor?: number;
+  label: string;
+  startedAt: number;
+  detached: boolean;
+  owner?: AbortController;
+  stop: () => void;
+}
+let nextRunId = 0;
+export const activeImageRuns = signal<ImageRun[]>([]);
+function trackImageRun(label: string, floor?: number, parent?: AbortController) {
+  return (stop: () => void) => {
+    const id = ++nextRunId;
+    const run = { id, floor, label, startedAt: Date.now(), detached: false, owner: parent, stop };
+    activeImageRuns.value = [...activeImageRuns.peek(), run];
+    return () => {
+      activeImageRuns.value = activeImageRuns.peek().filter(item => item.id !== id);
+    };
+  };
+}
+
 interface BonusDrawRequest {
   themes: BonusThemePreset[];
   selectedCastNames?: string[];
@@ -669,6 +695,9 @@ export function detachMovedIllustrationJobs() {
     const target = jobTargets.get(ctrl);
     return !!target && !stillOnIllustrationTarget(room, target);
   };
+  const runs = activeImageRuns.peek();
+  const detached = runs.filter(run => !run.detached && run.owner && moved(run.owner));
+  if (detached.length) activeImageRuns.value = runs.map(run => detached.includes(run) ? { ...run, detached: true } : run);
   for (const [floor, ctrl] of activeFloorAborts) {
     if (!moved(ctrl)) continue;
     activeFloorAborts.delete(floor);
@@ -800,6 +829,11 @@ export function cancelAllIllustGenerations(opts?: { quiet?: boolean }): number {
   }
   for (const illId of Object.keys(generatingIllusts.value)) {
     if (cancelIllustCardGeneration(illId, { quiet: true })) count++;
+  }
+  for (const run of activeImageRuns.peek()) {
+    if (run.owner?.signal.aborted) continue;
+    run.stop();
+    count++;
   }
   if (count > 0 && !opts?.quiet) {
     toast('info', `已停止当前生图任务`);
@@ -4866,7 +4900,7 @@ async function generateViaNovelAI(
     if (current.naiApiRef || current.naiApiKey !== cfg.naiApiKey || current.naiApiUrl !== cfg.naiApiUrl ||
         current.naiTransport !== cfg.naiTransport) throw Error('NAI 连接或密钥已变更，请重新选择后再试。');
   });
-  const assertCurrent=()=>{cfg[strictScene]?.();assertNai();};
+  const assertCurrent=()=>{signal?.throwIfAborted();cfg[strictScene]?.();assertNai();};
   assertCurrent();
   const hasKey = Boolean(connection.naiApiKey.trim());
   const proxyPassword = proxyAuth ? connection.naiApiKey.trim() : '';
@@ -4898,6 +4932,7 @@ async function generateViaNovelAI(
     return generateViaNovelAIFull(connection, assembled, seed, model, vibeBundle, signal, assertCurrent);
   };
   const imgRes = await generate();
+  signal?.throwIfAborted();
   // Keep completed work even if the user changed a connection while it was running.
   if (version !== naiCredentialVersion(cfg.naiApiRef)) return imgRes;
   const quotaAfter = await fetchNaiSubscriptionQuota(cfg, { force: true, timeoutMs: 3000 });
@@ -5825,9 +5860,10 @@ async function generateViaOpenAIImage(
   signal?: AbortSignal,
 ): Promise<GeneratedImage> {
   const strict = !!cfg[strictScene];
-  const check=cfg[strictScene];
+  const check=()=>{signal?.throwIfAborted();cfg[strictScene]?.();};
   const response=async (pending:Promise<Response>) => {
     const res=await pending;
+    signal?.throwIfAborted();
     if (res.status===202) throw new ImageOrderPending();
     return res;
   };
@@ -6934,7 +6970,8 @@ async function generateIllustrationForMessageInternal(
     const refused = status && [400,401,402,403,404,415,422,429].includes(status);
     d.state = error instanceof ImageDownloadFailed ? 'download'
       : submitted.has(index) && !refused ? 'check' : 'failed';
-    d.reason = d.state === 'download' ? '已出图，但下载或保存未完成。请先找回原图。'
+    d.reason = error instanceof ImageRequestTimeout ? error.message
+      : d.state === 'download' ? '已出图，但下载或保存未完成。请先找回原图。'
       : d.state === 'check' ? '订单结果未确认，可能已扣费。请先查订单。'
       : status ? '生图接口拒绝了请求（HTTP ' + status + '）' : '提交前准备失败，请检查生图配置。';
     writeStoryDrafts(message, readStoryDrafts(message));
@@ -7580,10 +7617,6 @@ async function generateIllustrationForMessageInternal(
         ? { width: oaiResolved.width, height: oaiResolved.height }
         : resolveGenerationSize(cfg, plan);
       const runCfg: GenerationConfig = { ...cfg, width: genSize.width, height: genSize.height, ...((trial || routed || redraw) && {[strictScene]:checkLine}) };
-      if (!trial && plans.length === 1 && imageTaskHost()) {
-        const owner = c.groupId != null ? 'group:' + c.groupId : 'avatar:' + char?.avatar;
-        runCfg[hosted] = floorImageTask(target, owner, replaceId, signal, checkLine, setStatus);
-      }
       const progressPrefix = trial ? `试串 ${i + 1}/${plans.length} · ${styleName} · ` : plans.length > 1 ? `第 ${i + 1}/${plans.length} 张 · ` : (targetIllustId ? '正在重新生成 · ' : '');
       const prevReplacingSeed = existingReplacingTarget?.seed;
       const draft = drafts.get(i);
@@ -7602,23 +7635,33 @@ async function generateIllustrationForMessageInternal(
       }
       const bundleKey = JSON.stringify([cfg.backend,cfg.naiModel,cfg.naiApiRef,cfg.naiApiUrl,cfg.naiTransport,cfg.activeVibeIds,preferPrecise(cfg,assembled)]);
       if (!bundles.has(bundleKey)) bundles.set(bundleKey,prepareVibes(cfg,assembled,signal));
+      if (!routeNote) setStatus(progressPrefix + '正在准备生图参数…');
       const naiVibeBundle = await bundles.get(bundleKey);
       const result = await runWithIllustRateLimit<GeneratedImage>(
         gateKey,
-        async () => {
+        async (attemptSignal) => {
           checkLive();
+          if (!trial && plans.length === 1 && imageTaskHost()) {
+            const owner = c.groupId != null ? 'group:' + c.groupId : 'avatar:' + char?.avatar;
+            runCfg[hosted] = floorImageTask(target, owner, replaceId, attemptSignal, checkLine, setStatus);
+          }
           if(trial || routed || redraw)checkLine();
           if (draft && !readStoryDrafts(message).includes(draft)) throw makeUserAbortError();
           submitted.add(i);
           lease?.entered();
           setStatus(`${progressPrefix}通过 ${backendLabel} 绘制「${plan.captionZh}」（${genSize.width}×${genSize.height}）…`);
-          if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle, signal);
-          if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, actualSeed, signal, sdOverride);
-          if (cfg.backend === 'comfyui') return generateViaComfyUI(runCfg, assembled, actualSeed, signal);
-          return generateViaOpenAIImage(runCfg, assembled, actualSeed, oaiResolved?.size ?? `${genSize.width}x${genSize.height}`, signal);
+          if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, actualSeed, naiVibeBundle, attemptSignal);
+          if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, actualSeed, attemptSignal, sdOverride);
+          if (cfg.backend === 'comfyui') return generateViaComfyUI(runCfg, assembled, actualSeed, attemptSignal);
+          return generateViaOpenAIImage(runCfg, assembled, actualSeed, oaiResolved?.size ?? `${genSize.width}x${genSize.height}`, attemptSignal);
         },
         {
           concurrency,
+          timeoutMs: imageTimeoutSeconds(cfg.imageTimeoutSec) * 1000,
+          onStart: trackImageRun(progressPrefix + cfg.backend, messageId, abortCtrl),
+          onWait: (ahead, elapsed) => setStatus(progressPrefix + (ahead
+            ? `生图排队中 · 前方 ${ahead} 个任务 · 已等 ${elapsed} 秒`
+            : '正在等待接口发包间隔…')),
           retryOnlyRateLimit: !!draft || !!trial || !!routed || cfg.backend === 'novelai' || cfg.backend === 'openai',
           minIntervalMs,
           signal,
@@ -8150,13 +8193,15 @@ export async function generateRawIllustration(opts: RawIllustGenerateOptions): P
 
   const res = await runWithIllustRateLimit<{ base64?: string; remoteUrl?: string; mime: string; model: string }>(
     gateKey,
-    async () => {
-      if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, seed, naiVibeBundle);
-      if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, seed);
-      if (cfg.backend === 'comfyui') return generateViaComfyUI(runCfg, assembled, seed);
-      return generateViaOpenAIImage(runCfg, assembled, seed, oaiResolved?.size ?? `${width}x${height}`);
+    async (signal) => {
+      if (cfg.backend === 'novelai') return generateViaNovelAI(runCfg, assembled, seed, naiVibeBundle, signal);
+      if (cfg.backend === 'sdwebui') return generateViaSdWebui(runCfg, assembled, seed, signal);
+      if (cfg.backend === 'comfyui') return generateViaComfyUI(runCfg, assembled, seed, signal);
+      return generateViaOpenAIImage(runCfg, assembled, seed, oaiResolved?.size ?? `${width}x${height}`, signal);
     },
     {
+      timeoutMs: imageTimeoutSeconds(cfg.imageTimeoutSec) * 1000,
+      onStart: trackImageRun(cfg.backend),
       concurrency: normalizeConcurrency(cfg.concurrency),
       retryOnlyRateLimit: cfg.backend === 'novelai' || cfg.backend === 'openai',
       minIntervalMs: cfg.backend === 'comfyui' ? 250 : 1500,

@@ -3,6 +3,7 @@ import { chatToolEnabled } from '../../tools/chatFeatures';
 import { useStyleLibrary } from './StyleLibraryTools';
 import { styleModelVersion, styleTopicTags } from '../../core/styleLibrary';
 import { lukerNaiV5 } from '../../core/naiTransport';
+import { imageTimeoutSeconds } from '../../core/illustRateLimit';
 import { hasAstraRelay } from '../../tools/studio/astraRelay';
 import { NaiServiceBinding } from './NaiConnections';
 import { NaiTransportSelect } from '../NaiTransportSelect';
@@ -106,6 +107,7 @@ import {
   applyDirectorChannel,
   applyDirectorTransportPreset,
   cancelAllIllustGenerations,
+  activeImageRuns,
   deleteDirectorChannel,
   fetchComfyCheckpoints,
   fetchDirectorModels,
@@ -263,6 +265,31 @@ function ImportedSourceActions({ source, counts, onCleared }: { source: Imported
 }
 
 import { SceneSettingsPanel } from './SceneSettingsPanel';
+
+function ImageRunList() {
+  const runs = activeImageRuns.value;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!runs.length) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [runs.length]);
+  if (!runs.length) return null;
+  return (
+    <div class="stm-studio-card" data-stn-frame="card">
+      <strong>生图任务 · {runs.length} 个进行中</strong>
+      {runs.map(run => (
+        <div key={run.id} class="stm-studio-line">
+          <span>{run.detached ? '已切走的消息 · ' : ''}{run.floor != null ? `#${run.floor} 楼 · ` : ''}
+            {run.label} · {Math.max(0, Math.floor((now - run.startedAt) / 1000))} 秒</span>
+          <button type="button" data-stn-intent="stop" class="stm-quick-pill is-stop"
+            onClick={run.stop}>停止等待</button>
+        </div>
+      ))}
+      <small>停止只释放本地名额。远端可能已接单，重试前请先核对。</small>
+    </div>
+  );
+}
 
 export function IllustGlobalPage() {
   const cardHost = useCardLocalHost();
@@ -1766,7 +1793,7 @@ export function IllustGlobalPage() {
                   {cfg.autoGeneratePaused ? '自动已暂停（点此恢复）' : '暂停自动'}
                 </button>
               )}
-              {(Object.keys(generatingFloors.value).length > 0 || Object.keys(generatingIllusts.value).length > 0) && (
+              {(activeImageRuns.value.length > 0 || Object.keys(generatingFloors.value).length > 0 || Object.keys(generatingIllusts.value).length > 0) && (
                 <button data-stn-intent="stop"
                   type="button"
                   class="stm-quick-pill is-stop"
@@ -2002,6 +2029,7 @@ export function IllustGlobalPage() {
       </SheetDock>
 
       )}
+      <ImageRunList />
       {/* 顶部状态总览与步骤指示栏 */}
       {illustTab !== 'delivery' && (mobile || illustTab !== 'gallery') && (
       <div class="stm-illust-top-bar" data-stn-frame={mobile ? 'none' : 'card'}>
@@ -2026,7 +2054,7 @@ export function IllustGlobalPage() {
                 </div>}
               </div>
             </div>
-            {(Object.keys(generatingFloors.value).length>0 || Object.keys(generatingIllusts.value).length>0) &&
+            {(activeImageRuns.value.length>0 || Object.keys(generatingFloors.value).length>0 || Object.keys(generatingIllusts.value).length>0) &&
               <button data-stn-intent="stop" type="button" class="stm-quick-pill is-stop" onClick={()=>cancelAllIllustGenerations()}>停止生图</button>}
             <div class="sp-status-pills">
               <StatusShortcut label="导演" ready={directorReady} onClick={()=>setIllustTab('director')} />
@@ -2963,6 +2991,19 @@ export function IllustGlobalPage() {
                   <option value="3">3 路并发</option>
                   <option value="4">4 路并发</option>
                 </select>
+              </label>
+              <label class="stn-field">
+                <span class="stn-field-head">
+                  <span class="stn-field-label">单张生图超时（秒）</span>
+                  <small class="stn-field-hint">30～1800 秒，不含排队。超时不自动重发。</small>
+                </span>
+                <input class="text_pole" type="number" min={30} max={1800} step={1}
+                  value={imageTimeoutSeconds(cfg.imageTimeoutSec)}
+                  onChange={e => {
+                    const value = imageTimeoutSeconds(e.currentTarget.valueAsNumber);
+                    e.currentTarget.value = String(value);
+                    updateIllustConfig({ imageTimeoutSec: value });
+                  }} />
               </label>
             </div>
 

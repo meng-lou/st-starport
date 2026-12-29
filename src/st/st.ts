@@ -528,6 +528,7 @@ export interface IllustConfig {
   maxImages?: number;
   /** 多图并发出图路数（1 ~ 4，默认 1；配合 1.5s 错峰闸门与 429 自动退避重试） */
   concurrency?: number;
+  imageTimeoutSec?: number;
   width: number;
   height: number;
   steps: number;

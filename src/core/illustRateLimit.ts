@@ -6,7 +6,20 @@
  * 3. **智能识别 Retry-After 与中文报错秒数**：自动解析响应头 `Retry-After` 以及正文中的「请 1 秒后重试 / 每 1 秒只能请求一次 / retry after Xs」，对 408 / 429 / 5xx（除 501）与瞬时网络抖动最多自动退避重试 3 次，而 400 / 401 / 402 / 403 / 404 配置错误立即返回不浪费额度。
  */
 
+import { ImageOrderPending } from './imageOrder';
+
 export const ILLUST_MAX_ATTEMPTS = 4;
+export const IMAGE_TIMEOUT_SECONDS = 180;
+export function imageTimeoutSeconds(value?: number) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.max(30, Math.min(1800, Math.round(value))) : IMAGE_TIMEOUT_SECONDS;
+}
+
+export class ImageRequestTimeout extends ImageOrderPending {
+  constructor(ms: number) {
+    super(`生图等待超过 ${Math.ceil(ms / 1000)} 秒，已释放本地名额。可能已扣费，请先核对订单，未自动重发。`);
+  }
+}
 export const ILLUST_DEFAULT_MIN_INTERVAL_MS = 1500;
 export const ILLUST_DEFAULT_429_COOLDOWN_MS = 4500;
 export const ILLUST_MAX_WAIT_MS = 60_000;
@@ -219,6 +232,7 @@ export async function acquireIllustSlot(
     concurrency?: number;
     minIntervalMs?: number;
     signal?: AbortSignal;
+    onWait?: (ahead: number, elapsedSeconds: number) => void;
     now?: () => number;
     sleep?: (ms: number) => Promise<void>;
   } = {},
@@ -235,11 +249,18 @@ export async function acquireIllustSlot(
     g.running++;
   } else {
     await new Promise<void>((resolve, reject) => {
-      const wake = () => {
+      const start = nowFn();
+      let timer: ReturnType<typeof setInterval> | undefined;
+      const clear = () => {
+        if (timer !== undefined) clearInterval(timer);
         opts.signal?.removeEventListener('abort', onAbort);
+      };
+      const wake = () => {
+        clear();
         resolve();
       };
       const onAbort = () => {
+        clear();
         const idx = g.waiting.indexOf(wake);
         if (idx >= 0) g.waiting.splice(idx, 1);
         reject(makeAbortError());
@@ -252,6 +273,14 @@ export async function acquireIllustSlot(
         opts.signal.addEventListener('abort', onAbort, { once: true });
       }
       g.waiting.push(wake);
+      if (opts.onWait) {
+        const notify = () => {
+          const index = g.waiting.indexOf(wake);
+          if (index >= 0) opts.onWait?.(g.running + index, Math.floor((nowFn() - start) / 1000));
+        };
+        timer = setInterval(notify, 5000);
+        notify();
+      }
     });
   }
 
@@ -271,6 +300,7 @@ export async function acquireIllustSlot(
 
     let waitMs = plannedLaunch - enterNow;
     while (waitMs > 0) {
+      opts.onWait?.(0, Math.floor((nowFn() - enterNow) / 1000));
       await sleepFn(waitMs);
       const cur = nowFn();
       // 睡眠期间若其他并发槽触发了 429 全局冷却，醒来后继续等完冷却并重新错峰
@@ -297,13 +327,59 @@ export interface IllustRetryNotice {
   status?: number;
 }
 
+// Only a running attempt consumes its deadline. A transport can ignore abort
+// (or stall while reading a response), so signal cancellation alone isn't enough.
+async function runAttempt<T>(
+  task: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  parent?: AbortSignal,
+  onStart?: (stop: () => void) => () => void,
+): Promise<T> {
+  const ctrl = new AbortController();
+  const end = Date.now() + ms;
+  let rejectWait!: (error: Error) => void;
+  const stopped = new Promise<never>((_, reject) => { rejectWait = reject; });
+  const stop = (reason: Error) => {
+    if (ctrl.signal.aborted) return;
+    rejectWait(reason);
+    ctrl.abort();
+  };
+  const cancel = () => stop(makeAbortError());
+  const expire = () => stop(new ImageRequestTimeout(ms));
+  const resume = () => { if (Date.now() >= end) expire(); };
+  const timer = setTimeout(expire, ms);
+  parent?.addEventListener('abort', cancel, { once: true });
+  // Mobile browsers can suspend JS timers while the page is in the background.
+  if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', resume);
+  if (typeof window !== 'undefined') window.addEventListener?.('pageshow', resume);
+  if (typeof window !== 'undefined') window.addEventListener?.('online', resume);
+  let done: (() => void) | undefined;
+  try {
+    done = onStart?.(() => stop(new ImageOrderPending('已停止本地等待，远端可能已接单，请先核对订单。')));
+    return await Promise.race([stopped, Promise.resolve().then(() => {
+      ctrl.signal.throwIfAborted();
+      return task(ctrl.signal);
+    })]);
+  } finally {
+    clearTimeout(timer);
+    parent?.removeEventListener('abort', cancel);
+    if (typeof document !== 'undefined') document.removeEventListener?.('visibilitychange', resume);
+    if (typeof window !== 'undefined') window.removeEventListener?.('pageshow', resume);
+    if (typeof window !== 'undefined') window.removeEventListener?.('online', resume);
+    done?.();
+  }
+}
+
 /**
  * 在指定接入点闸门上带并发控制、错峰间隔与 429/5xx 自动退避重试执行一次生图请求。
  */
 export async function runWithIllustRateLimit<T>(
   gateId: string,
-  task: () => Promise<T>,
+  task: (signal: AbortSignal) => Promise<T>,
   opts: {
+    timeoutMs?: number;
+    onWait?: (ahead: number, elapsedSeconds: number) => void;
+    onStart?: (stop: () => void) => () => void;
     concurrency?: number;
     minIntervalMs?: number;
     maxAttempts?: number;
@@ -325,6 +401,7 @@ export async function runWithIllustRateLimit<T>(
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (opts.signal?.aborted) throw makeAbortError();
     const release = await acquireIllustSlot(gateId, {
+      onWait: opts.onWait,
       concurrency: opts.concurrency,
       minIntervalMs: opts.minIntervalMs,
       signal: opts.signal,
@@ -333,7 +410,7 @@ export async function runWithIllustRateLimit<T>(
     });
     try {
       if (opts.signal?.aborted) throw makeAbortError();
-      return await task();
+      return await runAttempt(task, opts.timeoutMs ?? IMAGE_TIMEOUT_SECONDS * 1000, opts.signal, opts.onStart);
     } catch (err) {
       if (opts.signal?.aborted || isAbortError(err)) {
         throw isAbortError(err) ? err : makeAbortError();

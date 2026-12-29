@@ -55,6 +55,100 @@ function storyDirector(scenes = [plan]) {
   return room.generateRaw;
 }
 
+function stalledNovelAI() {
+  const director = storyDirector();
+  Object.assign(settings().illust!, {
+    sceneSettings: undefined, backend: 'novelai', naiTransport: 'direct', naiApiKey: 'fixture',
+    naiApiUrl: 'https://fixture.invalid', naiModel: 'nai-diffusion-4-5-full', imageTimeoutSec: 30,
+  });
+  const fallback = globalThis.fetch;
+  const requests: AbortSignal[] = [];
+  let late!: () => void;
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit = {}) => {
+    if (url.endsWith('/ai/generate-image')) {
+      requests.push(init.signal!);
+      if (requests.length === 1) return new Promise<Response>(resolve => {
+        late = () => resolve(new Response(Uint8Array.from(atob(png), c => c.charCodeAt(0))));
+      });
+    }
+    return fallback(url, init);
+  });
+  return { director, requests, finish: () => late() };
+}
+
+it('NovelAI 超时释放唯一名额，保留首张 Tag，后续正常出图，迟到回包不写入', async () => {
+  vi.useFakeTimers();
+  try {
+    const { director, requests, finish } = stalledNovelAI();
+    const first = engine.generateIllustrationForMessage(1);
+    await vi.advanceTimersByTimeAsync(100);
+    const second = engine.generateIllustrationForMessage(2);
+    await vi.advanceTimersByTimeAsync(5100);
+    expect(director).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(1);
+    expect(engine.generatingFloors.value[2]).toContain('前方 1 个任务 · 已等 5 秒');
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(await first).toBeNull();
+    expect(await second).toBeTruthy();
+    expect(requests[0].aborted).toBe(true);
+    const [draft] = readStoryDrafts(JSON.parse(JSON.stringify(room.chat[1])));
+    expect(draft).toMatchObject({state:'check',plan:{sceneTags:plan.sceneTags}});
+    expect(draft.reason).toContain('30 秒');
+    expect(readStoryDrafts(room.chat[2])).toHaveLength(0);
+    finish();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(requests).toHaveLength(2);
+    expect(uploads).toBe(1);
+    expect(engine.readMessageIllustrations(room.chat[1])).toHaveLength(0);
+    expect(engine.activeImageRuns.value).toHaveLength(0);
+    expect(engine.generatingFloors.value).toEqual({});
+  } finally { vi.useRealTimers(); }
+});
+
+it('同一楼第一张超时后只继续剩余分镜，自动事件不重发旧单', async () => {
+  vi.useFakeTimers();
+  try {
+    const { director, requests } = stalledNovelAI();
+    director.mockResolvedValue(JSON.stringify({ scenes:[plan, {...plan, captionZh:'落日',anchorText:'夕阳',sceneTags:'sunset, boats'}] }));
+    const job = engine.generateIllustrationForMessage(1);
+    await vi.advanceTimersByTimeAsync(31000);
+    expect(await job).toBeTruthy();
+    expect(engine.readMessageIllustrations(room.chat[1])).toHaveLength(1);
+    expect(readStoryDrafts(room.chat[1])).toMatchObject([{ state:'check',number:1 }]);
+    expect(await engine.generateIllustrationForMessage(1,{isAutoTrigger:true})).toBeNull();
+    expect(requests).toHaveLength(2);
+    expect(director).toHaveBeenCalledOnce();
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['暂停自动','只停止旧图'])('切聊天后%s能释放旧请求，保护同楼新图', async mode => {
+  vi.useFakeTimers();
+  try {
+    const {requests, finish} = stalledNovelAI();
+    const old = engine.generateIllustrationForMessage(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    room.chatId = 'new-room';
+    room.chat = [msg(),msg()];
+    engine.detachMovedIllustrationJobs();
+    const fresh = engine.generateIllustrationForMessage(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(engine.activeImageRuns.value).toHaveLength(1);
+    expect(engine.activeImageRuns.value[0].detached).toBe(true);
+    expect(engine.generatingFloors.value[1]).toContain('生图排队');
+    if (mode === '暂停自动') engine.setAutoGeneratePaused(true, {stopRunning:true,quiet:true});
+    else engine.activeImageRuns.value[0].stop();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(requests[0].aborted).toBe(true);
+    expect(requests).toHaveLength(mode === '暂停自动' ? 1 : 2);
+    await Promise.all([old, fresh]);
+    finish();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(engine.activeImageRuns.value).toEqual([]);
+    expect(engine.generatingFloors.value).toEqual({});
+    expect(engine.readMessageIllustrations(room.chat[1])).toHaveLength(mode === '暂停自动' ? 0 : 1);
+  } finally { vi.useRealTimers(); }
+});
+
 it('待画：先保存 Tag，刷新后只补失败图，成功图、原文和重试种子不变', async () => {
   const director = storyDirector([plan, { ...plan, sceneTags: 'lighthouse, night', anchorText: '夕阳' }]);
   const original = room.chat[1].mes;

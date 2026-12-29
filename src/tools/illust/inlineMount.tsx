@@ -1574,7 +1574,7 @@ function clearMounts(mesText: Element): void {
 
 // 宿主的 updateMessageBlock 可以只换掉 .mes_text 内容，不另发 MESSAGE_UPDATED。
 // 只监视已挂载的楼层；内部渲染不触发同步，整段被替换才补挂，不触发生图。
-const releaseMounts = new WeakMap<Element, () => void>();
+const releaseMounts = new WeakMap<Element, (removed?: boolean) => void>();
 const HOST_EDITOR = '.mes_text #curEditTextarea, .mes_text textarea.edit_textarea';
 function watchMounts(mesEl: Element): void {
   if (typeof MutationObserver === 'undefined') return;
@@ -1589,11 +1589,11 @@ function watchMounts(mesEl: Element): void {
     const current = mesEl.getAttribute('mesid');
     if (mesEl.isConnected && current !== null) syncFloorsSoon(0, Number(current));
   });
-  releaseMounts.set(mesEl, () => {
+  releaseMounts.set(mesEl, (removed = false) => {
     observer.disconnect();
     releaseMounts.delete(mesEl);
     for (const host of hosts) {
-      if (!mesEl.contains(host)) render(null, host);
+      if (removed || !mesEl.contains(host)) render(null, host);
     }
   });
   observer.observe(mesEl, { childList: true, subtree: true });
@@ -1806,6 +1806,11 @@ export function installIllustChatIntegration(): void {
   if (chat && typeof MutationObserver !== 'undefined') {
     new MutationObserver(changes => {
       for (const change of changes) {
+        // The floor's own observer cannot see removal of the floor itself.
+        // Preserve live editors when the host just reorders existing floors.
+        for (const node of change.removedNodes) {
+          if (node instanceof Element && !chat.contains(node)) releaseMounts.get(node)?.(true);
+        }
         for (const node of change.addedNodes) {
           if (!(node as Element).matches?.('.mes')) continue;
           const id = (node as Element).getAttribute('mesid');

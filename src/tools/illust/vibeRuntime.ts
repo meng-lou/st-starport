@@ -333,13 +333,13 @@ export async function encodeVibeViaNovelAI(
   const endpoint = buildNaiEndpointUrl(cleanUrl, 'encode-vibe');
   const gateKey = `novelai::${cleanUrl}`;
 
-  const encode = async () => {
+  const encode = async (attemptSignal = signal) => {
       assertCurrent();
       const { response: res, route } = await requestNai(cfg, 'Vibe 编码', endpoint, () => JSON.stringify({
         image: stripDataUrlPrefix(imageBase64),
         information_extracted: clampInfoExtracted(infoExtracted, 1),
         model,
-      }), signal);
+      }), attemptSignal);
       if (route === 'astra') {
         const encoding = (await res.json()).b64_vibe;
         if (!encoding || atob(encoding).length < 100) throw new Error('Astra 未返回有效的 Vibe 编码');
