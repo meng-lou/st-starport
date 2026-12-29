@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.5-test.3.js",
-  "css": "dist/style-3.8.5-test.3.css",
+  "js": "dist/entry-3.8.5-test.5.js",
+  "css": "dist/style-3.8.5-test.5.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.5-test.3",
+  "version": "3.8.5-test.5",
   "auto_update": false,
   "homePage": "https://github.com/meng-lou/st-starport",
-  "stn_whats_new": "星绘试用版 · 生图默认 180 秒超时后放行下一张。支持查看和停止切聊天前的请求，修复排队提示和旧卡片残留。普通剧情图保留 Tag，超时请先核对订单。"
+  "stn_whats_new": "星绘试用版 · 待画 Tag 默认收成一行。点 Tag 原地编辑，点重试只补当前图片，重新提词和删除移到更多菜单。保留超时保护和 Luker 兼容修复。"
 }
