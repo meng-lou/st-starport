@@ -1,5 +1,6 @@
 import { splitNaiTags, filterNaiTags, mapNaiTags, removeLockedNaiTags, dedupeNaiGlobalTags } from './naiTags';
 import { ImageOrderPending, imageOrderState } from './imageOrder';
+import { IMAGE_TIMEOUT_SECONDS, imageTimeoutSeconds } from './illustRateLimit';
 import { partitionDirectorScenes } from './bonusBinding';
 import { extractDirectorJsonValue, IncompleteDirectorThinking } from './directorTransport';
 /**
@@ -510,6 +511,7 @@ export function defaultIllustConfig(): IllustConfig {
     minImages: 1,
     maxImages: 1,
     concurrency: 1,
+    imageTimeoutSec: IMAGE_TIMEOUT_SECONDS,
     width: 832,
     height: 1216,
     steps: 28,
@@ -629,6 +631,7 @@ export function resolveIllustConfig(raw: Partial<IllustConfig> | undefined): Ill
     trackOutfits: merged.trackOutfits === true,
     ...range,
     concurrency,
+    imageTimeoutSec: imageTimeoutSeconds(merged.imageTimeoutSec),
     wideFitMode,
     directorPresetMode,
     directorPresets,

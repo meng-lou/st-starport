@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.4-luker.1.js",
-  "css": "dist/style-3.8.4-luker.1.css",
+  "js": "dist/entry-3.8.5-test.5.js",
+  "css": "dist/style-3.8.5-test.5.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.4-luker.1",
-  "auto_update": true,
+  "version": "3.8.5-test.5",
+  "auto_update": false,
   "homePage": "https://github.com/meng-lou/st-starport",
-  "stn_whats_new": "Luker 兼容版。修复新建单聊首次保存和后续保存被误拦截的问题，保留读档失败时的覆盖保护。"
+  "stn_whats_new": "星绘试用版 · 待画 Tag 默认收成一行。点 Tag 原地编辑，点重试只补当前图片，重新提词和删除移到更多菜单。保留超时保护和 Luker 兼容修复。"
 }

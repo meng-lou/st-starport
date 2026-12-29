@@ -156,7 +156,7 @@ it('回复中虚拟列表换楼及停止后只调度挂载',async()=>{
  emit('GENERATION_STARTED','normal',{},false);
  scan.mockClear();
  const floor={matches:(sel:string)=>sel==='.mes',getAttribute:()=> '0'};
- observeChat([{addedNodes:[floor]}] as unknown as MutationRecord[],{} as MutationObserver);
+ observeChat([{addedNodes:[floor],removedNodes:[]}] as unknown as MutationRecord[],{} as MutationObserver);
  await tick(100);
  expect(scan).toHaveBeenCalledWith('#chat > .mes[mesid="0"]');
  scan.mockClear();

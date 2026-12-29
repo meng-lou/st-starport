@@ -27,6 +27,7 @@ import {
   allVibeItems,
   applyIllustProfile,
   cancelAllIllustGenerations,
+  activeImageRuns,
   clearCurrentCardIllustOverride,
   currentCardIllustOverrideInfo,
   generateIllustrationForMessage,
@@ -133,7 +134,7 @@ export function IllustChatView({ draft, initialTab = 'draw' }: { draft: DrawDraf
     ? summarizeFloorPreviewText(String(chat[activeTargetFloor]?.mes ?? ''), extraThinkTags, 85) : '';
   const busyFloorList = Object.entries(generatingFloors.value);
   const busyCardCount = Object.keys(generatingIllusts.value).length;
-  const anyGenerating = busyFloorList.length > 0 || busyCardCount > 0;
+  const anyGenerating = busyFloorList.length > 0 || busyCardCount > 0 || activeImageRuns.value.length > 0;
   const autoPaused = Boolean(cfg.autoGenerate && cfg.autoGeneratePaused);
 
   if (!char && !c.groupId) {
