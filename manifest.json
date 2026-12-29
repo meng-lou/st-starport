@@ -3,12 +3,12 @@
   "loading_order": 200,
   "requires": [],
   "optional": [],
-  "js": "dist/entry-3.8.4-luker.1.js",
-  "css": "dist/style-3.8.4-luker.1.css",
+  "js": "dist/entry-3.8.5-test.2.js",
+  "css": "dist/style-3.8.5-test.2.css",
   "generate_interceptor": "stmThinkInterceptor",
   "author": "Wellilam",
-  "version": "3.8.4-luker.1",
-  "auto_update": true,
+  "version": "3.8.5-test.2",
+  "auto_update": false,
   "homePage": "https://github.com/meng-lou/st-starport",
-  "stn_whats_new": "Luker 兼容版。修复新建单聊首次保存和后续保存被误拦截的问题，保留读档失败时的覆盖保护。"
+  "stn_whats_new": "星绘试用版 · 普通剧情插图先保存 Tag，出图失败可单张重试、编辑或重新提词。订单状态不明时请先核对，避免重复扣费。保留 Luker 兼容修复。"
 }
